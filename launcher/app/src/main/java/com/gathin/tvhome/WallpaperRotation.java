@@ -18,6 +18,11 @@ final class WallpaperRotation {
         return ORDER_SEQUENTIAL.equals(order) || ORDER_SHUFFLE.equals(order);
     }
 
+    /** Fork: a looping silent video wallpaper (WallpaperPlayer plays it when it is the only file). */
+    static boolean isVideo(File file) {
+        return file != null && file.getName().toLowerCase(Locale.ROOT).endsWith(".mp4");
+    }
+
     static List<File> images(File directory) {
         List<File> result = new ArrayList<>();
         File[] entries = directory == null ? null : directory.listFiles();
@@ -25,8 +30,10 @@ final class WallpaperRotation {
         Arrays.sort(entries, Comparator.comparing(File::getName));
         for (File entry : entries) {
             String name = entry.getName().toLowerCase(Locale.ROOT);
-            if (entry.isFile() && entry.length() > 0 && entry.length() <= 10 * 1024 * 1024
-                    && (name.endsWith(".jpg") || name.endsWith(".jpeg")
+            boolean video = name.endsWith(".mp4");
+            long limit = (video ? 100L : 10L) * 1024 * 1024;
+            if (entry.isFile() && entry.length() > 0 && entry.length() <= limit
+                    && (video || name.endsWith(".jpg") || name.endsWith(".jpeg")
                     || name.endsWith(".png") || name.endsWith(".webp"))) {
                 result.add(entry);
                 if (result.size() == 100) break;
