@@ -5,11 +5,15 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.SurfaceTexture;
+import android.media.MediaPlayer;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -63,6 +67,12 @@ final class WallpaperPlayer {
     private final String latitude, longitude;
     private LocalDate sunDay;
     private int[] sun;
+    /** Fork: a single .mp4 plays as a silent loop instead of a picture. Null when the wallpaper is a picture. */
+    private File video;
+    private TextureView videoView;
+    private SurfaceTexture videoTexture;
+    private Surface videoSurface;
+    private MediaPlayer videoPlayer;
 
     WallpaperPlayer(Context context, FrameLayout root, Config config) {
         this.root = root;
@@ -70,7 +80,7 @@ final class WallpaperPlayer {
         files = new ArrayList<>(config.wallpapers);
         interval = config.wallpaperRotationMinutes * 60_000L;
         bitmapConfig = config.wallpaperTrueColor ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565;
-        // The dim is painted into the picture (decode), so no full-screen shade layer is drawn on every frame.
+        // The dim is painted into the picture (decode), so no full-screen shade view is drawn on every frame.
         dimColor = config.wallpaperDim > 0 ? (config.wallpaperDim * 255 / 100) << 24 : 0;
         order = config.wallpaperOrder;
         preferences = context.getSharedPreferences("wallpaper_rotation", Context.MODE_PRIVATE);
@@ -93,6 +103,11 @@ final class WallpaperPlayer {
         names = config.wallpaperCaptions && config.wallpaperEnabled && !files.isEmpty()
                 ? WallpaperCaptions.read(files.get(0).getParentFile()) : Collections.emptyMap();
         caption = names.isEmpty() ? null : makeCaption(context, root);
+        if (config.wallpaperEnabled && files.size() == 1 && WallpaperRotation.isVideo(files.get(0))) {
+            video = files.get(0);
+            files.clear();   // the picture rotation has nothing to do
+            setUpVideo(context);
+        }
         if (config.wallpaperEnabled && !files.isEmpty()) {
             root.addView(image, 0, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -132,11 +147,76 @@ final class WallpaperPlayer {
 
     void start() {
         active = true;
+        playVideo();
         update();
     }
 
     void stop() {
         active = false;
+        // The player is released, not paused: Netflix or YouTube need the TV's video decoder while Home is hidden.
+        releaseVideoPlayer();
+    }
+
+    /** A TextureView under everything; the player itself lives only while Home is visible. */
+    private void setUpVideo(Context context) {
+        videoView = new TextureView(context);
+        videoView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int w, int h) {
+                videoTexture = texture;
+                playVideo();
+            }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int w, int h) { }
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                releaseVideoPlayer();
+                videoTexture = null;
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) { }
+        });
+        root.addView(videoView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** Starts the muted, looping player when Home is visible and the texture is ready; takes no audio focus. */
+    private void playVideo() {
+        if (video == null || !active || closed || videoTexture == null || videoPlayer != null) return;
+        try {
+            videoSurface = new Surface(videoTexture);
+            MediaPlayer player = new MediaPlayer();
+            videoPlayer = player;
+            player.setDataSource(video.getPath());
+            player.setSurface(videoSurface);
+            player.setLooping(true);
+            player.setVolume(0f, 0f);
+            player.setOnPreparedListener(mp -> {
+                if (mp != videoPlayer || closed || !active) return;
+                root.setBackground(null);
+                mp.start();
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                Log.w("TvHome.Wallpaper", "Video wallpaper failed: " + what + "/" + extra);
+                releaseVideoPlayer();
+                root.setBackgroundColor(backgroundColor);
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception failure) {
+            Log.w("TvHome.Wallpaper", "Video wallpaper unreadable: " + video.getName(), failure);
+            releaseVideoPlayer();
+            root.setBackgroundColor(backgroundColor);
+        }
+    }
+
+    private void releaseVideoPlayer() {
+        if (videoPlayer != null) {
+            try { videoPlayer.release(); } catch (Exception ignored) { }
+            videoPlayer = null;
+        }
+        if (videoSurface != null) {
+            videoSurface.release();
+            videoSurface = null;
+        }
     }
 
     /** Drops the wallpaper texture when Home is hidden and Android asks the process to free memory. */
@@ -164,6 +244,7 @@ final class WallpaperPlayer {
     void close() {
         active = false;
         closed = true;
+        releaseVideoPlayer();
         decoder.shutdownNow();
     }
 
