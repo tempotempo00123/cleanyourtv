@@ -21,16 +21,19 @@ import java.io.FileWriter;
 import java.io.IOException;
 
 /**
- * Private-build font: loads SF Pro Text / Display Medium from fonts/ in the launcher's files folder on the TV
- * (pushed over adb, never part of the repo or the APK). With no files there, nothing changes and the bundled
- * font stays. TextViews inflated from XML get it through a layout factory, every text on screen again through
- * a throttled pass over the view tree, and views built in code through {@link UiFont}. Each step is noted in
- * fonts/status.txt, because some TV firmware hides an app's info logs.
+ * Private-build font: loads SF Pro Text / Display Medium from the launcher's files folder on the TV (pushed over
+ * adb, never part of the repo or the APK). The files must sit in a folder the launcher created itself: Android
+ * hides files that the adb shell put into an app's data folder unless the folder is the app's own, so fonts/
+ * is created here at start-up. With no files found, nothing changes and the bundled font stays. TextViews
+ * inflated from XML get the font through a layout factory, every text on screen again through a throttled pass
+ * over the view tree, and views built in code through {@link UiFont}. Each step is noted in fonts/status.txt,
+ * because some TV firmware hides an app's info logs.
  */
 final class TvFont {
     private TvFont() {}
 
     private static final String TAG = "TvFont";
+    private static final String TEXT = "SF-Pro-Text-Medium.otf", DISPLAY = "SF-Pro-Display-Medium.otf";
     private static Typeface text, display;
     private static boolean installed;
     private static File status;
@@ -47,6 +50,15 @@ final class TvFont {
         }
     }
 
+    private static File find(File base, String name) {
+        File[] where = {new File(base, "fonts"), new File(base, "wallpapers"), base};
+        for (File dir : where) {
+            File f = new File(dir, name);
+            if (f.isFile() && f.length() > 0) return f;
+        }
+        return null;
+    }
+
     static synchronized void install(Context context) {
         if (installed || context == null) return;
         installed = true;
@@ -57,13 +69,14 @@ final class TvFont {
                 return;
             }
             File dir = new File(base, "fonts");
+            dir.mkdirs();
             if (dir.isDirectory()) {
                 status = new File(dir, "status.txt");
                 status.delete();
             }
             note("install: files dir " + base);
-            File t = new File(dir, "SF-Pro-Text-Medium.otf"), d = new File(dir, "SF-Pro-Display-Medium.otf");
-            note("text file " + t.isFile() + " " + t.length() + ", display file " + d.isFile() + " " + d.length());
+            File t = find(base, TEXT), d = find(base, DISPLAY);
+            note("text file " + t + ", display file " + d);
             text = open(t);
             display = open(d);
             note("loaded text=" + (text != null) + " display=" + (display != null));
@@ -86,8 +99,9 @@ final class TvFont {
     }
 
     private static Typeface open(File f) {
+        if (f == null) return null;
         try {
-            return f.isFile() ? Typeface.createFromFile(f) : null;
+            return Typeface.createFromFile(f);
         } catch (RuntimeException e) {
             note("cannot load " + f + ": " + e);
             return null;
@@ -105,10 +119,6 @@ final class TvFont {
         if (view.getTypeface() == want) return false;
         view.setTypeface(want);
         return true;
-    }
-
-    static void applyTo(TextView view) {
-        apply(view);
     }
 
     private static int walk(View v) {
