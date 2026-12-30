@@ -15,6 +15,9 @@ import android.view.View;
  */
 public class GlassView extends View {
 
+    /** tvOS style: focus is shown only by the tile's own zoom, so nothing is drawn over the focused tile. */
+    private static final boolean TVOS_FOCUS = true;
+
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint specular = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -41,7 +44,7 @@ public class GlassView extends View {
         // Cache the slab as a texture. The spring only changes translation, so the GPU can
         // move it without replaying clipPath and the glow on every frame. That path is
         // software-rendered on the MT5895 and is what makes the highlight crawl.
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        setLayerType(TVOS_FOCUS ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
     }
 
     /** Tints the rim and the outer glow; 0 restores the plain white glass. */
@@ -83,6 +86,7 @@ public class GlassView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (TVOS_FOCUS) return;
         float inset = 6f * density;   // room for the glow
         rect.set(inset, inset, getWidth() - inset, getHeight() - inset);
 
