@@ -17,12 +17,15 @@ import android.widget.Button;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
 
 /**
  * Private-build font: loads SF Pro Text / Display Medium from fonts/ in the launcher's files folder on the TV
  * (pushed over adb, never part of the repo or the APK). With no files there, nothing changes and the bundled
  * font stays. TextViews inflated from XML get it through a layout factory, every text on screen again through
- * a throttled pass over the view tree, and views built in code through {@link UiFont}.
+ * a throttled pass over the view tree, and views built in code through {@link UiFont}. Each step is noted in
+ * fonts/status.txt, because some TV firmware hides an app's info logs.
  */
 final class TvFont {
     private TvFont() {}
@@ -30,36 +33,54 @@ final class TvFont {
     private static final String TAG = "TvFont";
     private static Typeface text, display;
     private static boolean installed;
+    private static File status;
+    private static int passes;
 
     static Typeface text() { return text; }
+
+    private static synchronized void note(String line) {
+        Log.e(TAG, line);
+        if (status == null) return;
+        try (FileWriter w = new FileWriter(status, true)) {
+            w.write(line + "\n");
+        } catch (IOException | RuntimeException ignored) {
+        }
+    }
 
     static synchronized void install(Context context) {
         if (installed || context == null) return;
         installed = true;
         try {
             File base = Config.dir(context);
-            Log.i(TAG, "files dir: " + base);
-            if (base == null) return;
+            if (base == null) {
+                Log.e(TAG, "no files dir");
+                return;
+            }
             File dir = new File(base, "fonts");
+            if (dir.isDirectory()) {
+                status = new File(dir, "status.txt");
+                status.delete();
+            }
+            note("install: files dir " + base);
             File t = new File(dir, "SF-Pro-Text-Medium.otf"), d = new File(dir, "SF-Pro-Display-Medium.otf");
-            Log.i(TAG, "text file " + t.isFile() + " " + t.length() + ", display file " + d.isFile() + " " + d.length());
+            note("text file " + t.isFile() + " " + t.length() + ", display file " + d.isFile() + " " + d.length());
             text = open(t);
             display = open(d);
-            Log.i(TAG, "loaded text=" + (text != null) + " display=" + (display != null));
+            note("loaded text=" + (text != null) + " display=" + (display != null));
             if (text == null) text = display;
             if (display == null) display = text;
             if (text == null) return;
             Context app = context.getApplicationContext();
-            Log.i(TAG, "application context: " + app);
+            note("application context: " + app);
             if (app instanceof Application) {
                 ((Application) app).registerActivityLifecycleCallbacks(new Callbacks());
-                Log.i(TAG, "callbacks registered");
+                note("callbacks registered");
             } else if (context instanceof Application) {
                 ((Application) context).registerActivityLifecycleCallbacks(new Callbacks());
-                Log.i(TAG, "callbacks registered on provider context");
+                note("callbacks registered on provider context");
             }
         } catch (RuntimeException e) {
-            Log.w(TAG, "install failed", e);
+            note("install failed: " + e);
             text = display = null;
         }
     }
@@ -68,7 +89,7 @@ final class TvFont {
         try {
             return f.isFile() ? Typeface.createFromFile(f) : null;
         } catch (RuntimeException e) {
-            Log.w(TAG, "cannot load " + f, e);
+            note("cannot load " + f + ": " + e);
             return null;
         }
     }
@@ -78,18 +99,26 @@ final class TvFont {
         return sp >= 20f ? display : text;
     }
 
-    static void apply(TextView view) {
-        if (text == null) return;
+    private static boolean apply(TextView view) {
+        if (text == null) return false;
         Typeface want = pick(view);
-        if (view.getTypeface() != want) view.setTypeface(want);
+        if (view.getTypeface() == want) return false;
+        view.setTypeface(want);
+        return true;
     }
 
-    private static void walk(View v) {
-        if (v instanceof TextView) apply((TextView) v);
+    static void applyTo(TextView view) {
+        apply(view);
+    }
+
+    private static int walk(View v) {
+        int n = 0;
+        if (v instanceof TextView && apply((TextView) v)) n++;
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) walk(g.getChildAt(i));
+            for (int i = 0; i < g.getChildCount(); i++) n += walk(g.getChildAt(i));
         }
+        return n;
     }
 
     private static final LayoutInflater.Factory2 FACTORY = new LayoutInflater.Factory2() {
@@ -122,20 +151,22 @@ final class TvFont {
             try {
                 LayoutInflater inflater = LayoutInflater.from(activity);
                 boolean free = inflater.getFactory2() == null && inflater.getFactory() == null;
-                Log.i(TAG, "pre-created " + activity.getClass().getSimpleName() + ", factory free=" + free);
+                note("pre-created " + activity.getClass().getSimpleName() + ", factory free=" + free);
                 if (free) inflater.setFactory2(FACTORY);
             } catch (RuntimeException e) {
-                Log.w(TAG, "factory not set", e);
+                note("factory not set: " + e);
             }
         }
 
         @Override
         public void onActivityResumed(Activity activity) {
             final View root = activity.getWindow().getDecorView();
-            final Runnable pass = new Runnable() {
-                @Override public void run() { walk(root); }
-            };
-            root.post(pass);
+            root.post(new Runnable() {
+                @Override public void run() {
+                    int n = walk(root);
+                    if (passes++ < 6) note("font pass: " + n + " text views changed");
+                }
+            });
             root.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                 private boolean pending;
                 @Override
@@ -143,11 +174,15 @@ final class TvFont {
                     if (pending) return;
                     pending = true;
                     handler.postDelayed(new Runnable() {
-                        @Override public void run() { pending = false; walk(root); }
+                        @Override public void run() {
+                            pending = false;
+                            int n = walk(root);
+                            if (passes++ < 6) note("layout pass: " + n + " text views changed");
+                        }
                     }, 400);
                 }
             });
-            Log.i(TAG, "resumed " + activity.getClass().getSimpleName() + ", font pass scheduled");
+            note("resumed " + activity.getClass().getSimpleName() + ", font pass scheduled");
         }
 
         @Override public void onActivityCreated(Activity a, Bundle b) { }
