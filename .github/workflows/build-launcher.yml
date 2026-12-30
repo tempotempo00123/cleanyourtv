@@ -19,6 +19,20 @@ jobs:
         with:
           packages: platforms;android-34 build-tools;34.0.0
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+      # The release build is signed with the debug key (launcher/app/build.gradle). A fresh runner makes a new
+      # one every time, so an APK from one run could not update the one from the last. Keep it between runs.
+      - name: Reuse the debug signing key
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.android/debug.keystore
+          key: cleanyourtv-debug-keystore-v1
+      # tvOS home icons are 5:3 (400x240). The tile design height goes from 101 to 108 dp (180 dp wide).
+      - name: 5:3 tiles
+        run: |
+          f=launcher/app/src/main/java/com/gathin/tvhome/AppAdapter.java
+          grep -q 'DESIGN_H_DP = 101f' "$f"
+          sed -i 's/DESIGN_H_DP = 101f/DESIGN_H_DP = 108f/' "$f"
+          grep -q 'DESIGN_H_DP = 108f' "$f"
       - name: Release build
         working-directory: launcher
         run: |
