@@ -57,7 +57,8 @@ public class ThemeProvider extends ContentProvider {
         }
     }
 
-    @Override public boolean onCreate() { return true; }
+    /** Runs before the Application's onCreate, so the private-build font (TvFont) is in place for the first screen. */
+    @Override public boolean onCreate() { TvFont.install(getContext()); return true; }
     @Override public String getType(Uri uri) { return null; }
     @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) { return null; }
     @Override public Uri insert(Uri uri, ContentValues values) { return null; }
